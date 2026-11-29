@@ -22,6 +22,7 @@ plasma-nm
 sddm
 flatpak
 curl
+gnupg
 ca-certificates
 jq
 unzip
@@ -69,6 +70,21 @@ curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-
 curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
 apt-get update && apt-get install -y brave-browser
 
+# Claude Desktop (zvanicni Anthropic repozitorijum, beta za Linux)
+KEY=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+curl -fsSLo $KEY https://downloads.claude.ai/claude-desktop/key.asc
+gpg --show-keys --with-colons $KEY | grep -q 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+echo "deb [arch=amd64 signed-by=$KEY] https://downloads.claude.ai/claude-desktop/apt/stable stable main" > /etc/apt/sources.list.d/claude-desktop.list
+apt-get update && apt-get install -y claude-desktop
+
+# Bez Firefox-a; Brave je podrazumevani
+apt-get purge -y 'firefox-esr*'
+mkdir -p /etc/skel/.config /etc/skel/Desktop
+printf '[Default Applications]\ntext/html=brave-browser.desktop\nx-scheme-handler/http=brave-browser.desktop\nx-scheme-handler/https=brave-browser.desktop\n' > /etc/skel/.config/mimeapps.list
+for d in brave-browser claude-desktop com.anthropic.Claude; do
+  [ -f /usr/share/applications/$d.desktop ] && install -m755 /usr/share/applications/$d.desktop /etc/skel/Desktop/
+done
+
 # Emulatori sa Flathub-a
 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 for app in net.pcsx2.PCSX2 net.rpcs3.RPCS3 org.ppsspp.PPSSPP org.DolphinEmu.dolphin-emu info.cemu.Cemu app.xemu.xemu org.libretro.RetroArch; do
@@ -98,7 +114,10 @@ case "$url" in
   *) bin="" ;;
 esac
 if [ -n "$bin" ]; then chmod 755 "$bin"; ln -sf "$bin" /opt/arkada/xenia
-else echo Xenia >> /opt/arkada/NIJE-INSTALIRANO.txt; fi
+else echo Xenia >> /opt/arkada/NIJE-INSTALIRANO.txt
+  echo "Xenia fajlovi u poslednjem izdanju:"
+  curl -sSL https://api.github.com/repos/xenia-canary/xenia-canary-releases/releases/latest | jq -r '.assets[]?.name, .message?' || true
+fi
 H
 chmod +x config/hooks/normal/0500-arkada.hook.chroot
 

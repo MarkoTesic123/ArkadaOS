@@ -2,8 +2,8 @@
 """ArkadaOS pocetni ekran. Teme su originalne, bez zvanicnih logoa."""
 import os, sys, shutil, subprocess, math, array, time
 from pathlib import Path
-from PyQt6.QtCore import Qt, QTimer, QEvent, QPointF, QRectF, QSize
-from PyQt6.QtGui import QKeyEvent, QPainter, QColor, QPainterPath, QPen, QLinearGradient
+from PyQt6.QtCore import Qt, QTimer, QEvent, QPointF, QRectF, QSize, pyqtSignal
+from PyQt6.QtGui import QKeyEvent, QPainter, QColor, QPainterPath, QPen, QLinearGradient, QRadialGradient, QPolygonF, QFont
 from PyQt6.QtWidgets import *
 try:
     os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
@@ -122,6 +122,154 @@ def style(bg, ac, radius=18):
             f"QListWidget{{border:none}}QListWidget::item{{background:{card};border:3px solid transparent;border-radius:14px;padding:16px;margin:6px}}"
             f"QListWidget::item:selected{{border-color:{ac};color:{fg}}}")
 
+# Raspored po uzoru na meni svake konzole (crtez je nas, bez logoa i originalne grafike)
+# stil: (kolone, redovi)
+GRID = {"ps1": (5, 3), "ps2": (1, 7), "ps3": (1, 5), "psp": (1, 5), "wii": (4, 3), "wiiu": (5, 3),
+        "gamecube": (1, 6), "xbox": (1, 6), "xbox360": (4, 1), "switch": (4, 1), "retro": (4, 2)}
+
+class Shelf(QWidget):
+    chosen = pyqtSignal(str)
+    def __init__(self, key, games, ac):
+        super().__init__()
+        self.key, self.games, self.ac, self.i = key, games, QColor(ac), 0
+        self.cols, self.rows = GRID[key]
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus); self.setMinimumHeight(360)
+
+    def cells(self):
+        """Vraca [(indeks, pravougaonik)] za vidljivu stranu."""
+        W, H, k, n = self.width(), self.height(), self.key, len(self.games)
+        out = []
+        if self.cols == 1:                      # liste
+            step = H / self.rows
+            first = self.i - self.rows // 2
+            x, w = {"ps2": (W * .25, W * .5), "ps3": (W * .22, W * .6), "psp": (W * .22, W * .6),
+                    "gamecube": (W * .55, W * .4), "xbox": (W * .08, W * .45)}[k]
+            for r in range(self.rows):
+                j = first + r
+                if 0 <= j < n: out.append((j, QRectF(x, r * step + 3, w, step - 6)))
+        elif self.rows == 1:                    # vodoravne police
+            side = min(W / 4.4, H * .8)
+            first = max(0, self.i - 1)
+            x = 30
+            for j in range(first, n):
+                w = side * (1.35 if k == "xbox360" and j == self.i else 1)
+                h = side * 1.25 if k == "xbox360" and j == self.i else side
+                out.append((j, QRectF(x, (H - h) / 2, w, h))); x += w + 16
+                if x > W: break
+        else:                                   # mreze po stranama
+            per = self.cols * self.rows
+            first = self.i // per * per
+            cw, ch = (W - 60) / self.cols, (H - 20) / self.rows
+            for s in range(per):
+                out.append((first + s, QRectF(30 + s % self.cols * cw + 7, 10 + s // self.cols * ch + 7, cw - 14, ch - 14)))
+        return out
+
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        k, W, H, t = self.key, self.width(), self.height(), time.monotonic()
+        light = k in ("wii", "wiiu", "xbox360")
+        ink = QColor("#1b2530" if light else "#f4f6fb")
+        def font(px, bold=False):
+            f = QFont("Inter"); f.setPixelSize(px); f.setBold(bold); p.setFont(f)
+        if k == "gamecube":                     # rotirajuca kocka
+            cx, cy, r, a = W * .27, H * .5, min(W * .17, H * .36), t * .5
+            pts = []
+            for x in (-1, 1):
+                for y in (-1, 1):
+                    for z in (-1, 1):
+                        X, Z = x * math.cos(a) - z * math.sin(a), x * math.sin(a) + z * math.cos(a)
+                        pts.append(((x, y, z), QPointF(cx + X * r * .75, cy + y * r * .65 + Z * r * .25)))
+            p.setPen(QPen(self.ac, 3))
+            for n1, (v1, q1) in enumerate(pts):
+                for v2, q2 in pts[n1 + 1:]:
+                    if sum(u != v for u, v in zip(v1, v2)) == 1: p.drawLine(q1, q2)
+        if k == "xbox":                         # svetleca kugla
+            c = QPointF(W * .76, H * .5); r = min(W, H) * (.32 + .01 * math.sin(t * 2))
+            g = QRadialGradient(c, r)
+            g.setColorAt(0, QColor("#d8ffb0")); g.setColorAt(.35, QColor("#4fb51e")); g.setColorAt(1, QColor(20, 70, 10, 0))
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(g); p.drawEllipse(c, r, r)
+        if k in ("ps3", "psp"):                 # ukrstena traka
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 255, 255, 22))
+            p.drawRect(QRectF(0, H * .4, W, H * .2))
+            font(18); p.setPen(ink); p.drawText(QRectF(20, H * .4, W * .18, H * .2), Qt.AlignmentFlag.AlignCenter, "Igre")
+        if not self.games and self.cols == 1:
+            font(24); p.setPen(ink); p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Nema igara")
+            return
+        cells = self.cells()
+        if not self.games and self.rows == 1:
+            cells = [(j, QRectF(30 + j * (W / 4.4 + 16), H * .2, W / 4.4, min(W / 4.4, H * .7))) for j in range(4)]
+        for j, r in cells:
+            game = Path(self.games[j]).stem if j < len(self.games) else ""
+            sel = j == self.i and bool(game)
+            if self.cols == 1:
+                font(30 if sel else 20, sel)
+                if sel and k in ("ps2", "xbox"):
+                    p.setPen(Qt.PenStyle.NoPen); c = QColor(self.ac); c.setAlpha(60); p.setBrush(c)
+                    p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+                p.setPen(self.ac if sel and k == "ps2" else ink)
+                if not sel: p.setOpacity(.55)
+                align = Qt.AlignmentFlag.AlignCenter if k == "ps2" else Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+                p.drawText(r.adjusted(24, 0, -10, 0), align, game); p.setOpacity(1)
+                continue
+            radius = {"wii": 26, "wiiu": 34, "switch": 6, "ps1": 3, "retro": 8, "xbox360": 4}[k]
+            fill = QColor.fromHsv((j * 47) % 360, 130, 190) if game and k in ("switch", "xbox360", "wiiu") else QColor(255, 255, 255, 235 if k == "wii" else 70)
+            if not game: fill.setAlpha(60)
+            if k == "ps1": fill = QColor("#8b8e9b" if game else "#60636e")
+            p.setPen(QPen(self.ac if sel else QColor(120, 130, 140, 110), 6 if sel else 2)); p.setBrush(fill)
+            p.drawRoundedRect(r, radius, radius)
+            if k == "retro" and game:           # kertridz
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(0, 0, 0, 90))
+                for q in range(5): p.drawRect(QRectF(r.x() + 20, r.bottom() - 34 + q * 6, r.width() - 40, 3))
+            font(17, sel); p.setPen(QColor("white") if k in ("switch", "xbox360", "wiiu", "ps1", "retro") else ink)
+            p.drawText(r.adjusted(10, 10, -10, -10), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, game)
+        if k == "switch":                       # red okruglih dugmica
+            p.setPen(Qt.PenStyle.NoPen)
+            for q in range(6):
+                p.setBrush(QColor.fromHsv(q * 55, 150, 220)); p.drawEllipse(QPointF(W / 2 + (q - 2.5) * 62, H - 28), 20, 20)
+
+    def keyPressEvent(self, e):
+        K, n, old = Qt.Key, len(self.games), self.i
+        step = {K.Key_Left: -1, K.Key_Right: 1, K.Key_Up: -self.cols, K.Key_Down: self.cols}
+        if self.cols == 1: step = {K.Key_Up: -1, K.Key_Down: 1}
+        if self.rows == 1: step = {K.Key_Left: -1, K.Key_Right: 1}
+        if e.key() in step and 0 <= self.i + step[e.key()] < n:
+            self.i += step[e.key()]
+        elif e.key() == K.Key_Down:
+            self.focusNextChild()
+        elif e.key() in (K.Key_Return, K.Key_Enter) and n:
+            self.chosen.emit(self.games[self.i])
+        else:
+            return super().keyPressEvent(e)
+        if self.i != old: beep(FX[self.key][1], 40)
+        self.update()
+
+    def mousePressEvent(self, e):
+        for j, r in self.cells():
+            if j < len(self.games) and r.contains(e.position()):
+                if j == self.i: self.chosen.emit(self.games[j])
+                self.i = j; self.update(); break
+
+HELP = {
+ "ps1": "Potreban BIOS sa tvoje PS1 konzole.\nStavi ga u ~/.local/share/duckstation/bios\nili ga izaberi u podešavanjima emulatora (BIOS).",
+ "ps2": "Potreban BIOS sa tvoje PS2 konzole.\nStavi ga u ~/BIOS/ps2, pa u PCSX2:\nSettings > BIOS > izaberi taj folder i BIOS.",
+ "ps3": "Potreban sistemski softver PS3UPDAT.PUP sa zvaničnog Sony sajta.\nU RPCS3: File > Install Firmware.",
+ "psp": "BIOS nije potreban.",
+ "wii": "BIOS nije potreban. Podesi kontrole u Dolphin > Controllers.",
+ "gamecube": "BIOS nije potreban. Podesi kontrole u Dolphin > Controllers.",
+ "wiiu": "BIOS nije potreban. Šifrovane kopije traže keys.txt sa tvoje konzole\n(Cemu: File > Open Cemu folder).",
+ "xbox": "Potrebni MCPX boot ROM, flash BIOS i slika hard diska za xemu,\nsa tvoje konzole. U xemu: Settings > System.",
+ "xbox360": "BIOS nije potreban. Ako emulator nedostaje, vidi UPUTSTVO.md.",
+ "retro": "BIOS nije potreban za podržane formate.",
+ "switch": "Zavisi od emulatora koji ubacis. Fajlove koje traži\nkoristi samo sa svoje konzole.",
+}
+
+# argumenti: samo igra preko celog ekrana, bez prozora emulatora
+ARGS = {"ps1": ["-batch", "-fullscreen"], "ps2": ["-batch", "-nogui", "-fullscreen"],
+        "ps3": ["--no-gui", "--fullscreen"], "psp": ["--fullscreen"],
+        "wii": ["-b", "-C", "Dolphin.Display.Fullscreen=True", "-e"],
+        "gamecube": ["-b", "-C", "Dolphin.Display.Fullscreen=True", "-e"],
+        "wiiu": ["-f", "-g"], "xbox": ["-full-screen", "-dvd_path"], "xbox360": ["--fullscreen=true"]}
+
 def switch_cmd():
     d = HOME / "Emulatori" / "switch"
     found = sorted(p for p in d.glob("*") if p.suffix.lower() == ".appimage")
@@ -163,6 +311,7 @@ class Main(QStackedWidget):
         items = [(c[0], lambda _, k=k: self.open_console(k)) for k, c in C.items()]
         items += [("Desktop", lambda _: self.close()),
                   ("Brave", lambda _: self.run(["brave-browser"])),
+                  ("Claude", lambda _: self.run(["claude-desktop"])),
                   ("Ugasi računar", lambda _: self.power())]
         self.home_buttons = []
         for i, (t, f) in enumerate(items):
@@ -177,37 +326,26 @@ class Main(QStackedWidget):
         w = Page(k, bg, ac); v = QVBoxLayout(w)
         radius = {"ps1": 2, "xbox": 4, "wii": 40, "wiiu": 30, "retro": 0}.get(k, 18)
         w.setStyleSheet(style(bg, ac, radius))
+        (HOME / "BIOS" / k).mkdir(parents=True, exist_ok=True)
         h = QLabel(name); h.setObjectName("h"); v.addWidget(h)
-        lst = QListWidget()
-        if layout != "list":
-            lst.setViewMode(QListView.ViewMode.IconMode)
-            lst.setResizeMode(QListView.ResizeMode.Adjust)
-            lst.setMovement(QListView.Movement.Static)
-            lst.setWrapping(layout == "grid")
-            lst.setWordWrap(True)
-            lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            lst.setGridSize(QSize(260, 190) if layout == "grid" else QSize(280, 340))
         wanted = {"." + e for e in exts.split()}
-        for p in sorted(games_dir.rglob("*")):
-            if p.is_file() and p.suffix.lower() in wanted:
-                it = QListWidgetItem(p.stem)
-                if layout != "list":
-                    it.setSizeHint(QSize(240, 170) if layout == "grid" else QSize(260, 320))
-                    it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                it.setData(Qt.ItemDataRole.UserRole, str(p)); lst.addItem(it)
-        lst.itemActivated.connect(lambda it: self.start(k, it.data(Qt.ItemDataRole.UserRole)))
-        v.addWidget(lst, 1)
-        if not lst.count():
-            v.addWidget(QLabel(f"Nema igara. Ubaci svoje u: {games_dir}"))
+        games = [str(p) for p in sorted(games_dir.rglob("*")) if p.is_file() and p.suffix.lower() in wanted]
+        shelf = Shelf(k, games, ac); w.shelf = shelf
+        shelf.chosen.connect(lambda g: self.start(k, g))
+        v.addWidget(shelf, 1)
+        if not games:
+            v.addWidget(QLabel(f"Ubaci svoje igre u: {games_dir}"))
         if k == "switch" and not switch_cmd():
             v.addWidget(QLabel(f"Emulator nije ubačen. Stavi .AppImage u: {HOME/'Emulatori'/'switch'}"))
         row = QHBoxLayout()
-        a = self.button("Otvori emulator / podešavanja", lambda _: self.start(k, None))
+        a = self.button("Podešavanja emulatora", lambda _: self.start(k, None))
+        c = self.button("BIOS i pomoć", lambda _: QMessageBox.information(self, name, HELP[k]))
         b = self.button("Nazad", lambda _: self.back())
-        row.addWidget(a); row.addWidget(b); v.addLayout(row)
+        for x in (a, c, b):
+            x.setMinimumHeight(60); row.addWidget(x)
+        v.addLayout(row)
         self.addWidget(w); self.setCurrentWidget(w); beep(FX[k][1], 160)
-        (lst if lst.count() else a).setFocus()
-        if lst.count(): lst.setCurrentRow(0)
+        shelf.setFocus()
 
     def start(self, k, game):
         cmd = switch_cmd() if k == "switch" else list(C[k][4])
@@ -216,12 +354,27 @@ class Main(QStackedWidget):
         if game:
             if k == "retro":
                 extra = retro_args(game)
-                if extra: cmd += extra
-                else: QMessageBox.information(self, "Retro", "Jezgro nedostaje. U RetroArch-u: Online Updater > Core Downloader.")
-            elif k == "wiiu": cmd += ["-g", game]
-            elif k == "xbox": cmd += ["-dvd_path", game]
-            else: cmd += [game]
+                if not extra:
+                    QMessageBox.information(self, "Retro", "Jezgro nedostaje. U RetroArch-u: Online Updater > Core Downloader."); return
+                cmd += extra
+            else:
+                cmd += ARGS.get(k, []) + [game]
         self.run(cmd)
+        if game and self.proc and self.proc.poll() is None: self.loading(Path(game).stem)
+
+    def loading(self, title):
+        lab = QLabel(f"Učitavam\n{title}", self)
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lab.setStyleSheet("background:#000;color:#fff;font-size:34px")
+        lab.setGeometry(self.rect()); lab.show(); lab.raise_()
+        timer = QTimer(lab); started = time.monotonic()
+        def check():
+            code = self.proc.poll()
+            if code is None: return
+            lab.deleteLater(); self.activateWindow()
+            if code and time.monotonic() - started < 20:
+                QMessageBox.warning(self, "Igra se nije pokrenula", "Otvori Podešavanja emulatora i proveri BIOS i pomoć.")
+        timer.timeout.connect(check); timer.start(500)
 
     def run(self, cmd):
         if self.proc and self.proc.poll() is None: return
@@ -243,6 +396,11 @@ class Main(QStackedWidget):
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape: return self.back()
         f = QApplication.focusWidget()
+        shelf = getattr(self.currentWidget(), "shelf", None)
+        if shelf and isinstance(f, QPushButton):
+            if e.key() == Qt.Key.Key_Up: return shelf.setFocus()
+            if e.key() == Qt.Key.Key_Left: return self.focusPreviousChild()
+            if e.key() == Qt.Key.Key_Right: return self.focusNextChild()
         if self.currentWidget() is self.home and f in self.home_buttons:
             step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1, Qt.Key.Key_Up: -4, Qt.Key.Key_Down: 4}.get(e.key())
             if step:
